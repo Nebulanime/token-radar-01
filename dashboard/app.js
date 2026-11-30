@@ -1,599 +1,389 @@
-(function () {
+(() => {
   'use strict';
 
-  var R = window.RADAR;
-  var root = document.getElementById('app');
-  if (!R || !root) return;
+  const data = window.RADAR;
+  if (!data || !Array.isArray(data.rows)) {
+    document.body.innerHTML = '<div style="padding:24px;font-family:sans-serif">Missing ../data.js payload. Run main.ts first.</div>';
+    return;
+  }
 
-  var state = {
-    tab: 'board',
+  const rows = data.rows;
+  const maxImplied = rows.reduce((m, r) => Math.max(m, r.implied_value_usd), 1);
+
+  const state = {
     q: '',
-    category: 'all',
-    tier: 'all',
-    sort: 'implied',
-    dir: -1,
-    detail: null,
-    page: 0,
-    pageSize: 50
+    cat: '',
+    scope: 'all',
+    sortKey: 'implied_value_usd',
+    sortDir: 'desc',
+    detailSlug: null,
   };
 
-  function h(tag, props) {
-    var el = document.createElement(tag);
-    if (props) {
-      var keys = Object.keys(props);
-      for (var i = 0; i < keys.length; i++) {
-        var k = keys[i];
-        var v = props[k];
-        if (v === null || v === undefined) continue;
-        if (k === 'className') el.className = v;
-        else if (k === 'text') el.textContent = v;
-        else if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v);
-        else el.setAttribute(k, v);
-      }
-    }
-    for (var j = 2; j < arguments.length; j++) {
-      var child = arguments[j];
-      if (child === null || child === undefined) continue;
-      if (Array.isArray(child)) {
-        for (var c = 0; c < child.length; c++) {
-          if (child[c]) el.appendChild(child[c]);
-        }
-      } else if (typeof child === 'string') {
-        el.appendChild(document.createTextNode(child));
-      } else {
-        el.appendChild(child);
-      }
-    }
-    return el;
-  }
+  const el = {
+    pillAsOf: document.getElementById('pill-asof'),
+    pillMedian: document.getElementById('pill-median'),
+    kpiRows: document.getElementById('kpi-rows'),
+    kpiRowsSub: document.getElementById('kpi-rows-sub'),
+    kpiWatchlist: document.getElementById('kpi-watchlist'),
+    kpiTotal: document.getElementById('kpi-total'),
+    kpiTotalSub: document.getElementById('kpi-total-sub'),
+    kpiTopCard: document.getElementById('kpi-top-card'),
+    kpiTopName: document.getElementById('kpi-top-name'),
+    kpiTopVal: document.getElementById('kpi-top-val'),
+    multChips: document.getElementById('mult-chips'),
+    searchInput: document.getElementById('search-input'),
+    catSelect: document.getElementById('cat-select'),
+    scopeTabs: document.getElementById('scope-tabs'),
+    filterSummary: document.getElementById('filter-summary'),
+    btnClear: document.getElementById('btn-clear'),
+    tbody: document.getElementById('board-tbody'),
+    emptyState: document.getElementById('empty-state'),
+    emptyReset: document.getElementById('empty-reset'),
+    drawer: document.getElementById('detail-drawer'),
+    workspace: document.querySelector('.workspace'),
+    drawerBadges: document.getElementById('drawer-badges'),
+    drawerName: document.getElementById('drawer-name'),
+    drawerSlug: document.getElementById('drawer-slug'),
+    btnClose: document.getElementById('btn-close'),
+    formulaGrid: document.getElementById('formula-grid'),
+    recomputeBar: document.getElementById('recompute-bar'),
+    farmList: document.getElementById('farm-list'),
+    footerSource: document.getElementById('footer-source'),
+  };
 
   function fmtUsd(n) {
-    if (n === null || n === undefined || !isFinite(n)) return 'n/a';
-    var abs = Math.abs(n);
-    if (abs >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
-    if (abs >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
-    if (abs >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
-    return '$' + Math.round(n);
+    if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return '$' + Math.round(n / 1e3) + 'K';
+    return '$' + n.toLocaleString('en-US');
   }
 
-  function fmtUsdExact(n) {
+  function fmtExactUsd(n) {
     return '$' + Math.round(n).toLocaleString('en-US');
   }
 
-  function fmtPct(n) {
-    if (n === null || n === undefined || !isFinite(n)) return 'n/a';
-    return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+  function esc(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
-  function fmtAge(days, known) {
-    if (!known && days === 0) return 'unlisted (0d)';
-    if (days >= 365) return (days / 365).toFixed(1) + 'y (' + days + 'd)';
-    return days + 'd';
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
   }
 
-  function recomputeImplied(row) {
-    var m = R.model;
-    var g = row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d;
-    var clampedG = Math.min(m.growth_cap, Math.max(m.growth_floor, g));
-    var gMult = 1 + (clampedG / 100) * m.growth_weight;
-    var matMult = m.maturity_floor + (Math.min(row.age_days, m.maturity_days) / m.maturity_days) * m.maturity_range;
-    return {
-      gMult: gMult,
-      matMult: matMult,
-      implied: Math.max(1, Math.round(row.tvl_usd * row.multiple * gMult * matMult))
-    };
+  function recomputeModel(row) {
+    const ch = clamp(row.change_7d === null ? 0 : row.change_7d, -60, 120);
+    const momFactor = 1 + (ch / 100) * 0.5;
+    const matFactor = 0.6 + (Math.min(row.age_days, 1095) / 1095) * 0.4;
+    const recomputed = Math.max(1, Math.round(row.tvl_usd * row.multiple * momFactor * matFactor));
+    return { ch, momFactor, matFactor, recomputed };
   }
 
-  function extractHighlights(stepText) {
-    var parenMatch = stepText.match(/\(([^()]+)\)\s*\.?\s*$/);
-    if (parenMatch) {
-      var parts = parenMatch[1].split(',');
-      if (parts.length >= 2) {
-        var timePart = parts[parts.length - 1].trim();
-        var costPart = parts.slice(0, parts.length - 1).join(',').trim();
-        if (/\b(?:minutes|minute|hours|hour|days|day|weeks|week|months|month)\b/i.test(timePart)) {
-          return { cost: costPart, time: timePart };
-        }
-      }
-    }
-    var costMatch = stepText.match(/~?\$[0-9,.]+[KMB]?(?:\s+(?:gas|fee|fees|cost|capital|exit|unwind|setup|deposit)[^,.;)]*)?/i);
-    var timeMatch = stepText.match(/\b\d+\s+(?:minutes|minute|hours|hour|days|day|weeks|week|months|month)(?:\s+(?:per\s+week|bi-weekly|every\s+2\s+weeks))?|\bbi-weekly\b/i);
-    return {
-      cost: costMatch ? costMatch[0] : 'see cost in step',
-      time: timeMatch ? timeMatch[0] : 'see schedule'
-    };
-  }
-
-  function readHash() {
-    var raw = window.location.hash.replace(/^#/, '');
+  function parseHash() {
+    const raw = window.location.hash.replace(/^#/, '');
     if (!raw) return;
-    var params = new URLSearchParams(raw);
-    if (params.get('detail')) state.detail = params.get('detail');
-    if (params.get('cat')) state.category = params.get('cat');
-    if (params.get('q')) state.q = params.get('q');
-    if (params.get('tier')) state.tier = params.get('tier');
-    if (params.get('tab')) state.tab = params.get('tab');
-  }
-
-  function writeHash() {
-    var params = new URLSearchParams();
-    if (state.tab !== 'board') params.set('tab', state.tab);
-    if (state.category !== 'all') params.set('cat', state.category);
-    if (state.tier !== 'all') params.set('tier', state.tier);
-    if (state.q.trim()) params.set('q', state.q.trim());
-    if (state.detail) params.set('detail', state.detail);
-    var str = params.toString();
-    var target = str ? '#' + str : window.location.pathname + window.location.search;
-    window.history.replaceState(null, '', target);
-  }
-
-  function filteredRows() {
-    var q = state.q.trim().toLowerCase();
-    return R.rows.filter(function (row) {
-      if (state.tier === 'watchlist' && !row.is_watchlist) return false;
-      if (state.tier === 'early' && row.is_watchlist) return false;
-      if (state.category !== 'all' && (row.category || 'Uncategorized') !== state.category) return false;
-      if (!q) return true;
-      var hay = [row.name, row.slug, row.category || '', row.chains.join(' ')].join(' ').toLowerCase();
-      return hay.indexOf(q) >= 0;
-    });
-  }
-
-  function sortRows(list) {
-    var key = state.sort;
-    var dir = state.dir;
-    return list.slice().sort(function (a, b) {
-      var av, bv;
-      if (key === 'name') { av = a.name.toLowerCase(); bv = b.name.toLowerCase(); }
-      else if (key === 'tvl') { av = a.tvl_usd; bv = b.tvl_usd; }
-      else if (key === 'growth') { av = a.change_7d === null ? -1e9 : a.change_7d; bv = b.change_7d === null ? -1e9 : b.change_7d; }
-      else if (key === 'age') { av = a.age_days; bv = b.age_days; }
-      else if (key === 'mult') { av = a.multiple; bv = b.multiple; }
-      else { av = a.implied_value_usd; bv = b.implied_value_usd; }
-      if (av < bv) return -dir;
-      if (av > bv) return dir;
-      return a.rank - b.rank;
-    });
-  }
-
-  function categoriesList() {
-    var seen = {};
-    var out = [];
-    for (var i = 0; i < R.rows.length; i++) {
-      var c = R.rows[i].category || 'Uncategorized';
-      if (!seen[c]) { seen[c] = true; out.push(c); }
+    const parts = raw.split('&');
+    for (const part of parts) {
+      const idx = part.indexOf('=');
+      if (idx < 0) continue;
+      const k = decodeURIComponent(part.slice(0, idx));
+      const v = decodeURIComponent(part.slice(idx + 1));
+      if (k === 'detail') state.detailSlug = v || null;
+      else if (k === 'cat') state.cat = v;
+      else if (k === 'q') state.q = v;
+      else if (k === 'scope' && (v === 'all' || v === 'watchlist' || v === 'below')) state.scope = v;
     }
-    return out.sort();
   }
 
-  function setSort(key) {
-    if (state.sort === key) state.dir = -state.dir;
-    else { state.sort = key; state.dir = key === 'name' ? 1 : -1; }
-    state.page = 0;
-    render();
+  function syncHash() {
+    const pairs = [];
+    if (state.detailSlug) pairs.push('detail=' + encodeURIComponent(state.detailSlug));
+    if (state.cat) pairs.push('cat=' + encodeURIComponent(state.cat));
+    if (state.q) pairs.push('q=' + encodeURIComponent(state.q));
+    if (state.scope !== 'all') pairs.push('scope=' + encodeURIComponent(state.scope));
+    const next = pairs.length ? '#' + pairs.join('&') : '';
+    if (window.location.hash !== next) {
+      history.replaceState(null, '', next || window.location.pathname + window.location.search);
+    }
+  }
+
+  function extractTags(step) {
+    const feeMatch = step.match(/(\$[\d,.]+(?:-\$?[\d,.]+)?\s*(?:gas|bridge(?:\s*\+\s*destination)?\s*gas\s*fees?|switching\s*cost|fee|fees)|(?:0%-)?\d+(?:\.\d+)?%(?:-\d+(?:\.\d+)?%)?\s+(?:pool|mint|redemption|bridge|performance|stability|exit|management|taker\/maker|protocol|annual\s+stability|daily\s+funding|liquidation|entry\/zap)?\s*(?:fees?|APR|cost|commission|gas)|\$0\s+(?:cost|fee|custody\s+fee|switching\s+cost|idle\s+maintenance\s+cost)|<\$[\d.]+\s+gas|\$[\d,.]+(?:-\$?[\d,.]+)?\s+(?:fees?|cost))/i);
+    const fallbackUsd = step.match(/\$[\d,.]+(?:-\$?[\d,.]+)?[KMB]?/);
+    const timeMatch = step.match(/(\d+(?:-\d+)?\s+(?:minutes?|hours?|days?|weeks?|months?)|T\+\d+\s+to\s+\d+\s+days)/i);
+    return {
+      cost: feeMatch ? feeMatch[0] : (fallbackUsd ? fallbackUsd[0] : 'Fee / Gas'),
+      time: timeMatch ? timeMatch[0] : 'Scheduled',
+    };
   }
 
   function renderHeader() {
-    return h('header', { className: 'topbar' },
-      h('div', { className: 'brand-row' },
-        h('div', { className: 'logo-box', text: 'TR' }),
-        h('div', null,
-          h('h1', { text: 'TokenRadar // Pre-Token Valuation & Farm Terminal' }),
-          h('p', {
-            className: 'model-line',
-            text: 'Implied = TVL x ShrinkMult(cat, w=6) x Growth(7d in [-60%,+120%]) x Maturity(age/1095d)'
-          })
-        )
-      ),
-      h('div', { className: 'meta-badges' },
-        h('span', { className: 'badge badge-amber', text: 'Snapshot ' + R.as_of }),
-        h('span', { className: 'badge badge-emerald', text: 'Market Median ' + R.market_median.toFixed(4) + 'x (' + R.calibrated_protocol_count + ' tokens)' }),
-        h('span', { className: 'badge badge-sky', text: 'Floor $' + Math.round(R.floor_usd / 1e6) + 'M' })
-      )
-    );
-  }
+    el.pillAsOf.textContent = 'Snapshot: ' + data.as_of;
+    el.pillMedian.textContent = 'Market Median: ' + data.model.market_median.toFixed(4) + 'x (' + data.counts.token_calibration_protocols + ' comps)';
 
-  function renderKpis(visible) {
-    var totalImplied = 0;
-    var wlInView = 0;
-    for (var i = 0; i < visible.length; i++) {
-      totalImplied += visible[i].implied_value_usd;
-      if (visible[i].is_watchlist) wlInView++;
+    const watchCount = rows.filter((r) => r.in_watchlist).length;
+    const belowCount = rows.length - watchCount;
+    const totalImplied = rows.reduce((s, r) => s + r.implied_value_usd, 0);
+    const totalTvl = rows.reduce((s, r) => s + r.tvl_usd, 0);
+    const top = rows[0];
+
+    el.kpiRows.textContent = String(rows.length);
+    el.kpiRowsSub.textContent = watchCount + ' watchlist · ' + belowCount + ' early <$50M';
+    el.kpiWatchlist.textContent = watchCount + ' / ' + data.watchlist.length;
+    el.kpiTotal.textContent = fmtUsd(totalImplied);
+    el.kpiTotalSub.textContent = 'Across ' + fmtUsd(totalTvl) + ' TVL';
+    if (top) {
+      el.kpiTopName.textContent = top.name;
+      el.kpiTopVal.textContent = fmtUsd(top.implied_value_usd) + ' implied · ' + fmtUsd(top.tvl_usd) + ' TVL';
+      el.kpiTopCard.onclick = () => openDetail(top.slug);
+      el.kpiTopCard.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') openDetail(top.slug); };
     }
-    var topRow = visible.length > 0 ? visible[0] : null;
-    return h('section', { className: 'kpi-grid' },
-      h('div', { className: 'kpi-card' },
-        h('div', { className: 'kpi-label', text: 'Board Coverage' }),
-        h('div', { className: 'kpi-val', text: visible.length + ' / ' + R.board_count }),
-        h('div', { className: 'kpi-sub', text: wlInView + ' watchlist + ' + (visible.length - wlInView) + ' early (<$50M)' })
-      ),
-      h('div', { className: 'kpi-card' },
-        h('div', { className: 'kpi-label', text: 'Aggregate Implied Value' }),
-        h('div', { className: 'kpi-val', text: fmtUsd(totalImplied) }),
-        h('div', { className: 'kpi-sub', text: topRow ? 'Leader: ' + topRow.name + ' (' + fmtUsd(topRow.implied_value_usd) + ')' : 'No matching rows' })
-      ),
-      h('div', { className: 'kpi-card' },
-        h('div', { className: 'kpi-label', text: 'Empirical Calibration' }),
-        h('div', { className: 'kpi-val', text: R.market_median.toFixed(4) + 'x' }),
-        h('div', { className: 'kpi-sub', text: 'Median MCap/TVL across ' + R.calibrated_protocol_count + ' live tokens' })
-      ),
-      h('div', { className: 'kpi-card' },
-        h('div', { className: 'kpi-label', text: 'Live Tokens Excluded' }),
-        h('div', { className: 'kpi-val', text: String(R.live_token_total) }),
-        h('div', { className: 'kpi-sub', text: 'Separated from ' + R.total_protocols + ' snapshot protocols' })
-      )
-    );
-  }
+    el.footerSource.textContent = data.source || ('sealed DefiLlama snapshot as of ' + data.as_of);
 
-  function renderMultStrip() {
-    var chips = [
-      h('span', { className: 'strip-title', text: 'Top Category Multiples:' }),
-      h('button', {
-        type: 'button',
-        className: 'chip' + (state.category === 'all' ? ' active' : ''),
-        text: 'All (' + R.board_count + ')',
-        onclick: function () { state.category = 'all'; state.page = 0; writeHash(); render(); }
-      })
-    ];
-    var shown = 0;
-    for (var i = 0; i < R.category_multiples.length && shown < 10; i++) {
-      var cm = R.category_multiples[i];
-      if (cm.uses_market_fallback) continue;
-      shown++;
-      (function (item) {
-        chips.push(h('button', {
-          type: 'button',
-          className: 'chip' + (state.category === item.category ? ' active' : ''),
-          text: item.category + ' ' + item.multiple.toFixed(2) + 'x (n=' + item.sample_count + ')',
-          onclick: function () {
-            state.tab = 'board';
-            state.category = state.category === item.category ? 'all' : item.category;
-            state.page = 0;
-            writeHash();
-            render();
-          }
-        }));
-      })(cm);
+    // Populate category dropdown and top category multiple chips
+    const catCounts = new Map();
+    for (const r of rows) {
+      catCounts.set(r.category, (catCounts.get(r.category) || 0) + 1);
     }
-    return h('div', { className: 'mult-strip' }, chips);
-  }
+    const sortedCats = [...catCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    el.catSelect.innerHTML = '<option value="">All Categories (' + rows.length + ')</option>' +
+      sortedCats.map(([c, n]) => '<option value="' + esc(c) + '">' + esc(c) + ' (' + n + ')</option>').join('');
 
-  function renderControls() {
-    var cats = categoriesList();
-    var selectOpts = [h('option', { value: 'all', text: 'All Categories (' + cats.length + ')' })];
-    for (var i = 0; i < cats.length; i++) {
-      var opt = h('option', { value: cats[i], text: cats[i] });
-      if (state.category === cats[i]) opt.selected = true;
-      selectOpts.push(opt);
-    }
-
-    var searchInput = h('input', {
-      type: 'search',
-      className: 'input',
-      placeholder: 'Search name, slug, chain...',
-      value: state.q,
-      oninput: function (e) { state.q = e.target.value; state.page = 0; writeHash(); render(); }
-    });
-
-    var catSelect = h('select', {
-      className: 'select',
-      onchange: function (e) { state.category = e.target.value; state.page = 0; writeHash(); render(); }
-    }, selectOpts);
-
-    var tierSelect = h('select', {
-      className: 'select',
-      onchange: function (e) { state.tier = e.target.value; state.page = 0; writeHash(); render(); }
-    }, [
-      h('option', { value: 'all', text: 'All Tiers (' + R.board_count + ')' }),
-      h('option', { value: 'watchlist', text: 'Watchlist >=$50M (' + R.watchlist_count + ')' }),
-      h('option', { value: 'early', text: 'Early Radar <$50M (' + R.below_floor_count + ')' })
-    ]);
-    tierSelect.value = state.tier;
-
-    return h('section', { className: 'controls' },
-      h('div', { className: 'tabs' },
-        h('button', {
-          type: 'button',
-          className: 'tab-btn' + (state.tab === 'board' ? ' active' : ''),
-          text: 'Pre-Token Board (' + R.board_count + ')',
-          onclick: function () { state.tab = 'board'; writeHash(); render(); }
-        }),
-        h('button', {
-          type: 'button',
-          className: 'tab-btn' + (state.tab === 'live' ? ' active' : ''),
-          text: 'Live Token Cohort (' + R.live.length + ')',
-          onclick: function () { state.tab = 'live'; state.detail = null; writeHash(); render(); }
-        }),
-        h('button', {
-          type: 'button',
-          className: 'tab-btn' + (state.tab === 'calibration' ? ' active' : ''),
-          text: 'Category Multiples (' + R.category_multiples.length + ')',
-          onclick: function () { state.tab = 'calibration'; state.detail = null; writeHash(); render(); }
-        })
-      ),
-      state.tab === 'board'
-        ? h('div', { className: 'filters' },
-            searchInput,
-            catSelect,
-            tierSelect,
-            (state.q || state.category !== 'all' || state.tier !== 'all')
-              ? h('button', {
-                  type: 'button',
-                  className: 'btn-ghost',
-                  text: 'Reset',
-                  onclick: function () { state.q = ''; state.category = 'all'; state.tier = 'all'; state.page = 0; writeHash(); render(); }
-                })
-              : null
-          )
-        : null
-    );
-  }
-
-  function sortHeader(label, key, isNum) {
-    var arrow = state.sort === key ? (state.dir === -1 ? ' \u25BC' : ' \u25B2') : '';
-    return h('th', {
-      className: (isNum ? 'num ' : '') + 'sortable' + (state.sort === key ? ' sorted' : ''),
-      text: label + arrow,
-      onclick: function () { setSort(key); }
+    const mults = data.model.category_multiples
+      .filter((m) => !m.used_market_fallback && catCounts.has(m.category))
+      .slice(0, 8);
+    el.multChips.innerHTML = mults.map((m) =>
+      '<button type="button" class="mult-chip" data-cat="' + esc(m.category) + '">' +
+      esc(m.category) + ' <strong>' + m.multiple.toFixed(3) + 'x</strong></button>',
+    ).join('');
+    el.multChips.querySelectorAll('.mult-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const c = btn.getAttribute('data-cat') || '';
+        state.cat = state.cat === c ? '' : c;
+        syncControls();
+        renderTable();
+      });
     });
   }
 
-  function renderBoardTable(sorted) {
-    var start = state.page * state.pageSize;
-    var slice = sorted.slice(start, start + state.pageSize);
-    var tbody = h('tbody');
-
-    for (var i = 0; i < slice.length; i++) {
-      (function (row) {
-        var chains = row.chains.slice(0, 3).map(function (c) {
-          return h('span', { className: 'chain-pill', text: c });
-        });
-        if (row.chains.length > 3) {
-          chains.push(h('span', { className: 'chain-pill', text: '+' + (row.chains.length - 3) }));
-        }
-        var chgClass = row.change_7d === null ? '' : (row.change_7d >= 0 ? 'pos' : 'neg');
-        var tr = h('tr', {
-          className: state.detail === row.slug ? 'selected' : '',
-          onclick: function () {
-            state.detail = state.detail === row.slug ? null : row.slug;
-            writeHash();
-            render();
-          }
-        },
-          h('td', { className: 'rank-cell', text: '#' + row.rank }),
-          h('td', null,
-            h('div', { className: 'proto-name' },
-              h('span', { text: row.name }),
-              h('span', {
-                className: 'tier-tag ' + (row.is_watchlist ? 'tier-wl' : 'tier-early'),
-                text: row.is_watchlist ? 'WL' : 'EARLY'
-              })
-            ),
-            h('div', { className: 'proto-slug', text: row.slug })
-          ),
-          h('td', { text: row.category || 'Uncategorized' }),
-          h('td', null, h('div', { className: 'chain-pills' }, chains)),
-          h('td', { className: 'num mono', text: fmtUsd(row.tvl_usd) }),
-          h('td', { className: 'num mono ' + chgClass, text: fmtPct(row.change_7d) }),
-          h('td', { className: 'num mono', text: fmtAge(row.age_days, row.age_known) }),
-          h('td', { className: 'num mono', text: row.multiple.toFixed(2) + 'x' }),
-          h('td', { className: 'num val-strong', text: fmtUsd(row.implied_value_usd) })
-        );
-        tbody.appendChild(tr);
-      })(slice[i]);
-    }
-
-    var totalPages = Math.max(1, Math.ceil(sorted.length / state.pageSize));
-    var pager = h('div', { className: 'pager' },
-      h('span', { text: 'Showing ' + (sorted.length ? start + 1 : 0) + '-' + Math.min(start + state.pageSize, sorted.length) + ' of ' + sorted.length + ' pre-token protocols' }),
-      h('div', { className: 'filters' },
-        h('button', {
-          type: 'button',
-          className: 'btn-ghost',
-          text: 'Prev',
-          onclick: function () { if (state.page > 0) { state.page--; render(); } }
-        }),
-        h('span', { className: 'mono', text: 'Page ' + (state.page + 1) + ' / ' + totalPages }),
-        h('button', {
-          type: 'button',
-          className: 'btn-ghost',
-          text: 'Next',
-          onclick: function () { if (state.page + 1 < totalPages) { state.page++; render(); } }
-        })
-      )
-    );
-
-    return h('div', { className: 'table-wrap' },
-      h('table', null,
-        h('thead', null,
-          h('tr', null,
-            h('th', { text: 'Rank' }),
-            sortHeader('Protocol', 'name', false),
-            h('th', { text: 'Category' }),
-            h('th', { text: 'Chains' }),
-            sortHeader('TVL', 'tvl', true),
-            sortHeader('7d Chg', 'growth', true),
-            sortHeader('Age', 'age', true),
-            sortHeader('Mult', 'mult', true),
-            sortHeader('Implied Value', 'implied', true)
-          )
-        ),
-        tbody
-      ),
-      pager
-    );
+  function syncControls() {
+    el.searchInput.value = state.q;
+    el.catSelect.value = state.cat;
+    el.scopeTabs.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-scope') === state.scope);
+    });
+    el.multChips.querySelectorAll('.mult-chip').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-cat') === state.cat);
+    });
+    const hasFilter = Boolean(state.q || state.cat || state.scope !== 'all');
+    el.btnClear.classList.toggle('hidden', !hasFilter);
   }
 
-  function renderLiveTable() {
-    var tbody = h('tbody');
-    for (var i = 0; i < R.live.length; i++) {
-      var r = R.live[i];
-      var chgClass = r.change_7d === null ? '' : (r.change_7d >= 0 ? 'pos' : 'neg');
-      tbody.appendChild(h('tr', null,
-        h('td', { className: 'rank-cell', text: String(i + 1) }),
-        h('td', null,
-          h('div', { className: 'proto-name', text: r.name + (r.symbol ? ' (' + r.symbol + ')' : '') }),
-          h('div', { className: 'proto-slug', text: r.slug })
-        ),
-        h('td', { text: r.category || 'Uncategorized' }),
-        h('td', { className: 'num mono', text: fmtUsd(r.tvl_usd) }),
-        h('td', { className: 'num val-strong', text: fmtUsd(r.mcap_usd) }),
-        h('td', { className: 'num mono', text: r.mcap_tvl_ratio !== null ? r.mcap_tvl_ratio.toFixed(3) + 'x' : 'n/a' }),
-        h('td', { className: 'num mono ' + chgClass, text: fmtPct(r.change_7d) })
-      ));
-    }
-    return h('div', { className: 'table-wrap' },
-      h('table', null,
-        h('thead', null,
-          h('tr', null,
-            h('th', { text: '#' }),
-            h('th', { text: 'Live Protocol (Excluded From Board)' }),
-            h('th', { text: 'Category' }),
-            h('th', { className: 'num', text: 'TVL' }),
-            h('th', { className: 'num', text: 'Market Cap' }),
-            h('th', { className: 'num', text: 'MCap/TVL' }),
-            h('th', { className: 'num', text: '7d Chg' })
-          )
-        ),
-        tbody
-      )
-    );
-  }
-
-  function renderCalibrationTable() {
-    var tbody = h('tbody');
-    for (var i = 0; i < R.category_multiples.length; i++) {
-      var c = R.category_multiples[i];
-      tbody.appendChild(h('tr', {
-        onclick: function (catName) {
-          return function () { state.tab = 'board'; state.category = catName; state.page = 0; writeHash(); render(); };
-        }(c.category)
-      },
-        h('td', { text: c.category }),
-        h('td', { className: 'num mono', text: String(c.sample_count) }),
-        h('td', { className: 'num mono', text: c.raw_median !== null ? c.raw_median.toFixed(4) + 'x' : 'n/a' }),
-        h('td', { className: 'num val-strong', text: c.multiple.toFixed(4) + 'x' }),
-        h('td', { text: c.uses_market_fallback ? 'Market median fallback (n < 3)' : 'Empirical Bayesian shrinkage (w=6)' })
-      ));
-    }
-    return h('div', { className: 'table-wrap' },
-      h('table', null,
-        h('thead', null,
-          h('tr', null,
-            h('th', { text: 'Category (Click to Filter Board)' }),
-            h('th', { className: 'num', text: 'Token Samples' }),
-            h('th', { className: 'num', text: 'Raw Cat Median' }),
-            h('th', { className: 'num', text: 'Applied Multiple' }),
-            h('th', { text: 'Calibration Method' })
-          )
-        ),
-        tbody
-      )
-    );
-  }
-
-  function renderDetailDrawer(row) {
-    if (!row) return null;
-    var calc = recomputeImplied(row);
-    var match = calc.implied === row.implied_value_usd;
-    var stepNodes = [];
-    for (var i = 0; i < row.farm_steps.length; i++) {
-      var text = row.farm_steps[i];
-      var hl = extractHighlights(text);
-      stepNodes.push(h('li', { className: 'step-card' },
-        h('div', { className: 'step-num', text: String(i + 1) }),
-        h('div', { className: 'step-body' },
-          h('div', { text: text }),
-          h('div', { className: 'step-tags' },
-            h('span', { className: 'tag-cost', text: 'Cost: ' + hl.cost }),
-            h('span', { className: 'tag-time', text: 'Time: ' + hl.time })
-          )
-        )
-      ));
-    }
-
-    var chainSummary = row.chains.length > 3
-      ? row.chains.slice(0, 3).join(', ') + ' +' + (row.chains.length - 3)
-      : row.chains.join(', ');
-
-    return h('aside', { className: 'drawer' },
-      h('div', { className: 'drawer-head' },
-        h('div', null,
-          h('h2', { className: 'drawer-title', text: '#' + row.rank + ' ' + row.name }),
-          h('div', {
-            className: 'drawer-sub',
-            text: row.slug + ' | ' + (row.category || 'Uncategorized') + ' | ' + (row.is_watchlist ? 'Watchlist' : 'Early Radar')
-          })
-        ),
-        h('button', {
-          type: 'button',
-          className: 'btn-ghost',
-          text: 'Close',
-          onclick: function () { state.detail = null; writeHash(); render(); }
-        })
-      ),
-      h('div', { className: 'section-label', text: 'Model Inputs & Live Arithmetic Check' }),
-      h('div', { className: 'formula-grid' },
-        h('div', { className: 'metric-box' },
-          h('div', { className: 'k', text: 'TVL (USD)' }),
-          h('div', { className: 'v', text: fmtUsdExact(row.tvl_usd) })
-        ),
-        h('div', { className: 'metric-box' },
-          h('div', { className: 'k', text: 'Category Multiple' }),
-          h('div', { className: 'v', text: row.multiple.toFixed(4) + 'x' })
-        ),
-        h('div', { className: 'metric-box' },
-          h('div', { className: 'k', text: '7d Growth Factor' }),
-          h('div', { className: 'v', text: fmtPct(row.change_7d) + ' -> ' + calc.gMult.toFixed(4) + 'x' })
-        ),
-        h('div', { className: 'metric-box' },
-          h('div', { className: 'k', text: 'Maturity Factor' }),
-          h('div', { className: 'v', text: fmtAge(row.age_days, row.age_known) + ' -> ' + calc.matMult.toFixed(4) + 'x' })
-        )
-      ),
-      h('div', { className: 'recompute-bar' },
-        h('span', { text: 'Page Check: ' + fmtUsdExact(calc.implied) }),
-        h('span', { text: match ? 'Matches board.json' : 'Mismatch!' })
-      ),
-      h('div', { className: 'section-label', text: 'Actionable Farm Plan (' + chainSummary + ')' }),
-      h('ol', { className: 'steps-list' }, stepNodes)
-    );
-  }
-
-  function render() {
-    var visible = filteredRows();
-    var sorted = sortRows(visible);
-    var selectedRow = null;
-    if (state.detail && state.tab === 'board') {
-      for (var i = 0; i < R.rows.length; i++) {
-        if (R.rows[i].slug === state.detail) { selectedRow = R.rows[i]; break; }
+  function getFilteredRows() {
+    const q = state.q.trim().toLowerCase();
+    const list = rows.filter((r) => {
+      if (state.scope === 'watchlist' && !r.in_watchlist) return false;
+      if (state.scope === 'below' && r.in_watchlist) return false;
+      if (state.cat && r.category !== state.cat) return false;
+      if (q) {
+        const hay = (r.name + ' ' + r.slug + ' ' + r.category + ' ' + r.chains.join(' ')).toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-    }
+      return true;
+    });
 
-    var mainContent;
-    if (state.tab === 'live') mainContent = renderLiveTable();
-    else if (state.tab === 'calibration') mainContent = renderCalibrationTable();
-    else mainContent = renderBoardTable(sorted);
-
-    root.innerHTML = '';
-    root.appendChild(renderHeader());
-    root.appendChild(renderKpis(visible));
-    root.appendChild(renderMultStrip());
-    root.appendChild(renderControls());
-    root.appendChild(h('main', {
-      className: 'workspace' + (selectedRow ? ' has-detail' : '')
-    }, mainContent, renderDetailDrawer(selectedRow)));
-    root.appendChild(h('footer', { className: 'footer' },
-      h('span', { text: 'Data: sealed DefiLlama snapshot as of ' + R.as_of + ' (' + R.source + ').' }),
-      h('span', { text: 'All implied values are this entry\'s own model claims; DefiLlama absence of token is not proof.' })
-    ));
+    const dir = state.sortDir === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      const k = state.sortKey;
+      let va = a[k];
+      let vb = b[k];
+      if (k === 'change_7d') {
+        va = va === null ? -9999 : va;
+        vb = vb === null ? -9999 : vb;
+      }
+      if (typeof va === 'string') return va.localeCompare(vb) * dir;
+      if (va < vb) return -1 * dir;
+      if (va > vb) return 1 * dir;
+      return a.rank - b.rank;
+    });
+    return list;
   }
 
-  window.addEventListener('hashchange', function () {
-    readHash();
-    render();
+  function renderTable() {
+    syncHash();
+    const filtered = getFilteredRows();
+    const filteredImplied = filtered.reduce((s, r) => s + r.implied_value_usd, 0);
+    el.filterSummary.textContent = filtered.length + ' of ' + rows.length + ' rows · ' + fmtUsd(filteredImplied);
+
+    document.querySelectorAll('.board-table th.sortable').forEach((th) => {
+      const key = th.getAttribute('data-sort');
+      th.classList.toggle('active-sort', key === state.sortKey);
+      const base = th.textContent.replace(/ [▲▼]$/, '');
+      th.textContent = key === state.sortKey ? base + (state.sortDir === 'asc' ? ' ▲' : ' ▼') : base;
+    });
+
+    if (filtered.length === 0) {
+      el.tbody.innerHTML = '';
+      el.emptyState.classList.remove('hidden');
+      return;
+    }
+    el.emptyState.classList.add('hidden');
+
+    el.tbody.innerHTML = filtered.map((r) => {
+      const chg = r.change_7d;
+      const chgClass = chg === null ? 'chg-flat' : chg > 0 ? 'chg-pos' : chg < 0 ? 'chg-neg' : 'chg-flat';
+      const chgText = chg === null ? '—' : (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%';
+      const ageText = r.age_days > 0 ? r.age_days + 'd' : 'New';
+      const chainsShow = r.chains.slice(0, 2).map((c) => '<span class="chain-chip">' + esc(c) + '</span>').join('') +
+        (r.chains.length > 2 ? '<span class="chain-chip">+' + (r.chains.length - 2) + '</span>' : '');
+      const barPct = Math.max(4, Math.round((r.implied_value_usd / maxImplied) * 100));
+      const isSelected = state.detailSlug === r.slug;
+      const tierBadge = r.in_watchlist
+        ? '<span class="tier-tag tier-watch">Watchlist</span>'
+        : '<span class="tier-tag tier-early">Early</span>';
+
+      return (
+        '<tr data-slug="' + esc(r.slug) + '"' + (isSelected ? ' class="selected"' : '') + '>' +
+          '<td class="num"><span class="rank-pill' + (r.rank <= 3 ? ' rank-top' : '') + '">' + r.rank + '</span></td>' +
+          '<td><div class="proto-cell"><div class="proto-title"><span>' + esc(r.name) + '</span>' + tierBadge + '</div><div class="proto-slug">' + esc(r.slug) + '</div></div></td>' +
+          '<td><span class="cat-badge">' + esc(r.category) + '</span></td>' +
+          '<td><div class="chain-list">' + chainsShow + '</div></td>' +
+          '<td class="num">' + fmtUsd(r.tvl_usd) + '</td>' +
+          '<td class="num ' + chgClass + '">' + chgText + '</td>' +
+          '<td class="num">' + ageText + '</td>' +
+          '<td class="num">' + r.multiple.toFixed(3) + 'x</td>' +
+          '<td class="num"><div class="val-wrap"><span class="val-main">' + fmtUsd(r.implied_value_usd) + '</span><span class="val-bar"><span class="val-fill" style="width:' + barPct + '%"></span></span></div></td>' +
+        '</tr>'
+      );
+    }).join('');
+
+    el.tbody.querySelectorAll('tr[data-slug]').forEach((tr) => {
+      tr.addEventListener('click', () => openDetail(tr.getAttribute('data-slug')));
+    });
+  }
+
+  function openDetail(slug) {
+    const row = rows.find((r) => r.slug === slug);
+    if (!row) {
+      closeDetail();
+      return;
+    }
+    state.detailSlug = row.slug;
+    syncHash();
+
+    el.drawer.classList.remove('hidden');
+    if (el.workspace) el.workspace.classList.add('has-detail');
+    el.drawerBadges.innerHTML =
+      '<span class="rank-pill rank-top">#' + row.rank + '</span>' +
+      (row.in_watchlist ? '<span class="tier-tag tier-watch">Watchlist &ge;$50M</span>' : '<span class="tier-tag tier-early">Early &lt;$50M</span>') +
+      '<span class="cat-badge">' + esc(row.category) + '</span>';
+    el.drawerName.textContent = row.name;
+    el.drawerSlug.textContent = row.slug + ' · Chains: ' + (row.chains.length ? row.chains.join(', ') : 'Unspecified');
+
+    const calc = recomputeModel(row);
+    const chLabel = row.change_7d === null ? '0.00% (null)' : (row.change_7d >= 0 ? '+' : '') + row.change_7d.toFixed(2) + '%';
+
+    el.formulaGrid.innerHTML =
+      '<div class="f-item"><div class="f-label">Protocol TVL</div><div class="f-val">' + fmtExactUsd(row.tvl_usd) + '</div><div class="f-sub">Snapshot base</div></div>' +
+      '<div class="f-item"><div class="f-label">Category Multiple</div><div class="f-val">' + row.multiple.toFixed(4) + 'x</div><div class="f-sub">' + esc(row.category) + '</div></div>' +
+      '<div class="f-item"><div class="f-label">7d Momentum Factor</div><div class="f-val">&times;' + calc.momFactor.toFixed(4) + '</div><div class="f-sub">7d TVL: ' + chLabel + '</div></div>' +
+      '<div class="f-item"><div class="f-label">Age Maturity Factor</div><div class="f-val">&times;' + calc.matFactor.toFixed(4) + '</div><div class="f-sub">' + row.age_days + 'd / 1095d (' + (row.listed_at || 'unlisted') + ')</div></div>';
+
+    const matches = calc.recomputed === row.implied_value_usd;
+    el.recomputeBar.innerHTML =
+      '<span>Recomputed: <strong>' + fmtExactUsd(calc.recomputed) + '</strong></span>' +
+      '<span>Board: <strong>' + fmtExactUsd(row.implied_value_usd) + '</strong> ' + (matches ? '✓ MATCH' : '≠ DIFF') + '</span>';
+
+    el.farmList.innerHTML = row.farm_steps.map((step, i) => {
+      const tags = extractTags(step);
+      return (
+        '<li class="farm-step">' +
+          '<div class="farm-step-top">' +
+            '<span class="step-num">STEP ' + (i + 1) + '</span>' +
+            '<div class="step-tags"><span class="tag-cost">' + esc(tags.cost) + '</span><span class="tag-time">' + esc(tags.time) + '</span></div>' +
+          '</div>' +
+          '<div class="farm-text">' + esc(step) + '</div>' +
+        '</li>'
+      );
+    }).join('');
+
+    el.tbody.querySelectorAll('tr').forEach((tr) => {
+      tr.classList.toggle('selected', tr.getAttribute('data-slug') === row.slug);
+    });
+  }
+
+  function closeDetail() {
+    state.detailSlug = null;
+    el.drawer.classList.add('hidden');
+    if (el.workspace) el.workspace.classList.remove('has-detail');
+    el.tbody.querySelectorAll('tr.selected').forEach((tr) => tr.classList.remove('selected'));
+    syncHash();
+  }
+
+  function resetFilters() {
+    state.q = '';
+    state.cat = '';
+    state.scope = 'all';
+    syncControls();
+    renderTable();
+  }
+
+  el.searchInput.addEventListener('input', (e) => {
+    state.q = e.target.value;
+    syncControls();
+    renderTable();
   });
 
-  readHash();
-  render();
+  el.catSelect.addEventListener('change', (e) => {
+    state.cat = e.target.value;
+    syncControls();
+    renderTable();
+  });
+
+  el.scopeTabs.querySelectorAll('.seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.scope = btn.getAttribute('data-scope') || 'all';
+      syncControls();
+      renderTable();
+    });
+  });
+
+  document.querySelectorAll('.board-table th.sortable').forEach((th) => {
+    th.addEventListener('click', () => {
+      const key = th.getAttribute('data-sort');
+      if (!key) return;
+      if (state.sortKey === key) {
+        state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+      } else {
+        state.sortKey = key;
+        state.sortDir = key === 'rank' || key === 'name' || key === 'category' ? 'asc' : 'desc';
+      }
+      renderTable();
+    });
+  });
+
+  el.btnClear.addEventListener('click', resetFilters);
+  el.emptyReset.addEventListener('click', resetFilters);
+  el.btnClose.addEventListener('click', closeDetail);
+
+  window.addEventListener('hashchange', () => {
+    state.q = '';
+    state.cat = '';
+    state.scope = 'all';
+    state.detailSlug = null;
+    parseHash();
+    syncControls();
+    renderTable();
+    if (state.detailSlug) openDetail(state.detailSlug);
+    else closeDetail();
+  });
+
+  parseHash();
+  renderHeader();
+  syncControls();
+  renderTable();
+  if (state.detailSlug) openDetail(state.detailSlug);
 })();
