@@ -1,167 +1,240 @@
 export interface FarmContext {
   slug: string;
   name: string;
-  category: string | null;
+  category: string;
   chains: string[];
   tvl_usd: number;
   change_7d: number | null;
   age_days: number;
-  is_watchlist: boolean;
+  in_watchlist: boolean;
 }
 
-interface ChainProfile {
-  gasToken: string;
-  txFeeUsd: number;
-  bridgeNote: string;
+const LOW_FEE_CHAINS = new Set([
+  'Solana', 'Base', 'Arbitrum', 'Optimism', 'Sui', 'Aptos', 'Avalanche',
+  'Polygon', 'BSC', 'Hyperliquid', 'Hyperliquid L1', 'Monad', 'Sonic',
+  'Berachain', 'Starknet', 'zkSync Era', 'Scroll', 'Linea', 'Blast',
+  'Mantle', 'Sei', 'Near', 'TON', 'Tron', 'Ink', 'Unichain', 'Plasma',
+]);
+
+function formatUsdCompact(usd: number): string {
+  if (usd >= 1e9) return `$${(usd / 1e9).toFixed(2)}B`;
+  if (usd >= 1e6) return `$${(usd / 1e6).toFixed(1)}M`;
+  if (usd >= 1e3) return `$${Math.round(usd / 1e3)}K`;
+  return `$${usd}`;
 }
 
-const CHAIN_PROFILES: Record<string, ChainProfile> = {
-  Ethereum: { gasToken: 'ETH', txFeeUsd: 8, bridgeNote: 'Ethereum mainnet during off-peak gwei' },
-  Arbitrum: { gasToken: 'ETH', txFeeUsd: 1, bridgeNote: 'Arbitrum One L2' },
-  Base: { gasToken: 'ETH', txFeeUsd: 1, bridgeNote: 'Base L2' },
-  Optimism: { gasToken: 'ETH', txFeeUsd: 1, bridgeNote: 'OP Mainnet' },
-  Solana: { gasToken: 'SOL', txFeeUsd: 1, bridgeNote: 'Solana mainnet' },
-  Sui: { gasToken: 'SUI', txFeeUsd: 1, bridgeNote: 'Sui mainnet' },
-  Bitcoin: { gasToken: 'BTC', txFeeUsd: 6, bridgeNote: 'Bitcoin L1 / wrapped rails' },
-  Starknet: { gasToken: 'STRK/ETH', txFeeUsd: 1, bridgeNote: 'Starknet mainnet' },
-  TON: { gasToken: 'TON', txFeeUsd: 1, bridgeNote: 'TON mainnet' },
-  Avalanche: { gasToken: 'AVAX', txFeeUsd: 2, bridgeNote: 'Avalanche C-Chain' },
-  Polygon: { gasToken: 'POL', txFeeUsd: 1, bridgeNote: 'Polygon PoS' },
-  BSC: { gasToken: 'BNB', txFeeUsd: 1, bridgeNote: 'BNB Smart Chain' },
-  Aptos: { gasToken: 'APT', txFeeUsd: 1, bridgeNote: 'Aptos mainnet' },
-  Mantle: { gasToken: 'MNT', txFeeUsd: 1, bridgeNote: 'Mantle L2' },
-  Hyperliquid: { gasToken: 'HYPE/USDC', txFeeUsd: 1, bridgeNote: 'Hyperliquid L1' },
-};
-
-function chainProfile(chains: string[]): { primary: string; secondary: string | null; profile: ChainProfile } {
-  const primary = chains.length > 0 ? chains[0]! : 'Ethereum';
-  const secondary = chains.length > 1 ? chains[1]! : null;
-  const profile = CHAIN_PROFILES[primary] ?? {
-    gasToken: 'native gas',
-    txFeeUsd: primary.toLowerCase().includes('eth') ? 6 : 2,
-    bridgeNote: `${primary} network`,
+function gasBand(chains: string[]): { chain: string; txGas: string; bridgeNote: string } {
+  const chain = chains.length > 0 ? chains[0] : 'Ethereum';
+  if (LOW_FEE_CHAINS.has(chain)) {
+    return {
+      chain,
+      txGas: '$0.02-$0.20 gas',
+      bridgeNote: chains.length > 1 ? `or ${chains[1]}` : 'native RPC',
+    };
+  }
+  if (chain === 'Ethereum') {
+    return {
+      chain,
+      txGas: '$4-$14 gas',
+      bridgeNote: chains.length > 1 ? `or batch on ${chains[1]} for ~$0.10 fees` : 'during low-gwei hours',
+    };
+  }
+  return {
+    chain,
+    txGas: '$0.15-$1.50 gas',
+    bridgeNote: chains.length > 1 ? `with ${chains[1]} fallback` : 'on primary network',
   };
-  return { primary, secondary, profile };
 }
 
-function positionSizeUsd(tvl: number): number {
-  if (tvl >= 500_000_000) return 500;
-  if (tvl >= 50_000_000) return 250;
-  if (tvl >= 15_000_000) return 100;
-  return 50;
+function positionBracket(tvlUsd: number, inWatchlist: boolean): { ticket: string; tierLabel: string } {
+  if (inWatchlist || tvlUsd >= 250_000_000) {
+    return { ticket: '$1,000-$2,500', tierLabel: 'high-TVL' };
+  }
+  if (tvlUsd >= 50_000_000) {
+    return { ticket: '$500-$1,500', tierLabel: 'watchlist-tier' };
+  }
+  return { ticket: '$250-$750', tierLabel: 'early-stage' };
 }
 
-function holdDurationDays(ageDays: number, change7d: number | null): number {
-  if (ageDays > 0 && ageDays < 180) return 60;
-  if (change7d !== null && change7d > 25) return 56;
-  if (ageDays >= 730) return 30;
-  return 45;
+function hashSlug(slug: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < slug.length; i++) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
 }
 
-function tvlLabel(tvl: number): string {
-  if (tvl >= 1e9) return `$${(tvl / 1e9).toFixed(2)}B`;
-  if (tvl >= 1e6) return `$${(tvl / 1e6).toFixed(1)}M`;
-  return `$${Math.round(tvl / 1e3)}K`;
+function clampStep(step: string): string {
+  const trimmed = step.replace(/\s+/g, ' ').trim();
+  if (trimmed.length <= 600) return trimmed;
+  return trimmed.slice(0, 597).trimEnd() + '...';
 }
 
-function clampStep(text: string): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (clean.length <= 600) return clean;
-  return `${clean.slice(0, 597).trimEnd()}...`;
-}
+export function buildFarmPlan(ctx: FarmContext): string[] {
+  const { name, category, chains, tvl_usd, change_7d, age_days, in_watchlist, slug } = ctx;
+  const { chain, txGas, bridgeNote } = gasBand(chains);
+  const { ticket, tierLabel } = positionBracket(tvl_usd, in_watchlist);
+  const tvlStr = formatUsdCompact(tvl_usd);
+  const multiChain = chains.length > 1 ? chains.slice(0, 3).join(', ') : chain;
+  const h = hashSlug(slug);
+  const holdDays = 14 + (h % 3) * 7; // 14, 21, or 28 days
+  const cadenceDays = 5 + (h % 3) * 2; // 5, 7, or 9 days
+  const momentumNote =
+    change_7d !== null && change_7d >= 10
+      ? `amid +${change_7d.toFixed(1)}% 7d inflows`
+      : change_7d !== null && change_7d <= -10
+        ? `while TVL cools (${change_7d.toFixed(1)}% 7d)`
+        : `across its ${tvlStr} TVL base`;
 
-/**
- * Generates 5 concrete, category-tailored farming steps for a pre-token protocol.
- * Every step explicitly specifies both a dollar/fee cost and a time commitment.
- */
-export function buildFarmSteps(ctx: FarmContext): string[] {
-  const { primary, secondary, profile } = chainProfile(ctx.chains);
-  const stake = positionSizeUsd(ctx.tvl_usd);
-  const gas = profile.txFeeUsd;
-  const holdDays = holdDurationDays(ctx.age_days, ctx.change_7d);
-  const cat = (ctx.category ?? 'DeFi').trim();
-  const catLower = cat.toLowerCase();
-  const tvlStr = tvlLabel(ctx.tvl_usd);
+  let steps: string[];
 
-  const step1 =
-    `Fund a dedicated farming wallet on ${profile.bridgeNote} with $${stake} in stables/base collateral plus $${gas * 3} in ${profile.gasToken} for gas fees; verify ${ctx.name}'s contract addresses before signing (~$${gas} setup gas cost, 8 minutes).`;
+  switch (category) {
+    case 'Risk Curators':
+    case 'Onchain Capital Allocator': {
+      steps = [
+        `Deposit ${ticket} of USDC or ETH into a flagship ${name} curated vault on ${chain} (${txGas}, ~10 minutes setup) ${momentumNote}.`,
+        `Compare curator fee tiers (5%-15% performance fee on yield, $0 switching cost before deposit) across ${multiChain} vaults over 15 minutes.`,
+        `Hold the vault receipt token uninterrupted for ${holdDays} days (accounting for opportunity cost and 0%-0.1% exit fee) for epoch snapshots.`,
+        `Claim or compound accrued vault yield and verify points balance every ${cadenceDays} days (${txGas} per interaction, ~5 minutes).`,
+      ];
+      break;
+    }
 
-  let step2: string;
-  let step3: string;
+    case 'Dexs': {
+      steps = [
+        `Execute 4-6 organic spot swaps totaling $1,500-$3,000 in volume on ${name} (${chain}, ~0.05%-0.30% pool fees + ${txGas}) spread across ${cadenceDays} days.`,
+        `Provide ${ticket} of concentrated or balanced liquidity into ${name}'s highest-volume pair on ${chain} (${txGas}, ~15 minutes setup).`,
+        `Keep the LP position active for ${holdDays} days while monitoring range width so impermanent-loss cost stays below earned swap fees.`,
+        `Collect LP fees and rebalance out-of-range ticks once every ${cadenceDays} days (~$0.20-$2.00 swap + gas cost, ~10 minutes).`,
+      ];
+      break;
+    }
 
-  if (catLower.includes('dex')) {
-    const swapFee = Math.max(1, Math.round(stake * 0.003));
-    step2 =
-      `Execute two spot swaps totaling $${stake} across ${ctx.name}'s deepest ${primary} pool (${tvlStr} TVL), then deposit $${Math.round(stake * 0.8)} into a tight-range LP position ($${stake} capital, ~$${swapFee + gas} pool & gas cost, 15 minutes).`;
-    step3 = secondary
-      ? `Rebalance the ${ctx.name} LP range once weekly and route a cross-pair swap on ${secondary} so multi-chain volume is logged ($${gas * 2} weekly gas and swap fees, 12 minutes per week).`
-      : `Collect accrued LP fees and rebalance your ${ctx.name} liquidity ticks weekly to maintain active fee share ($${gas} weekly gas cost, 10 minutes per week).`;
-  } else if (catLower.includes('lend') || catLower.includes('collateral')) {
-    step2 =
-      `Supply $${stake} of blue-chip collateral to ${ctx.name} on ${primary} and borrow $${Math.round(stake * 0.35)} at <45% LTV to generate both lender and borrower points ($${gas * 2} gas plus ~5% APR borrow interest cost, 14 minutes).`;
-    step3 = secondary
-      ? `Monitor health factor above 2.0 and repay or top up $${Math.round(stake * 0.1)} across ${ctx.name}'s ${primary}/${secondary} markets every two weeks ($${gas} gas & interest cost, 10 minutes bi-weekly).`
-      : `Loop or partially repay $${Math.round(stake * 0.1)} on ${ctx.name} every 14 days to keep debt-side activity continuous ($${gas} gas & interest fee, 10 minutes every 2 weeks).`;
-  } else if (catLower.includes('deriv') || catLower.includes('options') || catLower.includes('interest rate')) {
-    const feeEst = Math.max(1, Math.round(stake * 0.002));
-    step2 =
-      `Deposit $${stake} USDC margin into ${ctx.name} on ${primary} and open a delta-neutral or low-leverage (2x) position to register maker/taker volume ($${feeEst + gas} trading & gas fees, 15 minutes).`;
-    step3 =
-      `Generate $${stake * 4} of weekly notional volume on ${ctx.name} using limit orders to earn maker rebates while hedging spot exposure ($${feeEst * 2} net trading fee cost, 20 minutes per week).`;
-  } else if (catLower.includes('rwa') || catLower.includes('cedefi') || catLower.includes('card') || catLower.includes('payment')) {
-    step2 =
-      `Complete ${ctx.name}'s onboarding/mint flow on ${primary} to acquire $${stake} of its yield-bearing RWA or payment instrument ($${gas + 2} mint & gas fee, 20 minutes).`;
-    step3 =
-      `Hold or spend/settle a recurring $${Math.round(stake * 0.2)} transfer through ${ctx.name} every two weeks to prove real utility usage ($${gas} settlement fee cost, 10 minutes every 2 weeks).`;
-  } else if (catLower.includes('risk curator') || catLower.includes('allocator') || catLower.includes('vault')) {
-    step2 =
-      `Deposit $${stake} USDC or ETH into ${ctx.name}'s flagship curated vault on ${primary} (${tvlStr} TVL), confirming withdrawal queue terms ($${gas} deposit gas cost, 12 minutes).`;
-    step3 = secondary
-      ? `Split an additional $${Math.round(stake * 0.25)} into a secondary ${ctx.name} strategy on ${secondary} and verify receipt-token balances bi-weekly ($${gas} gas fee, 10 minutes bi-weekly).`
-      : `Claim or compound receipt-token incentives inside ${ctx.name} every 14 days and verify vault utilization ($${gas} gas cost, 8 minutes every 2 weeks).`;
-  } else if (catLower.includes('basis') || catLower.includes('stable') || catLower.includes('cdp') || catLower.includes('dual-token')) {
-    step2 =
-      `Lock $${stake} of collateral on ${ctx.name} (${primary}) to mint ~$${Math.round(stake * 0.6)} of its synthetic dollar or basis asset at a safe >180% collateral ratio ($${gas * 2} mint & gas fee, 15 minutes).`;
-    step3 =
-      `Stake the minted ${ctx.name} synthetic asset into the protocol stability pool or s-wrapper to stack base yield plus points ($${gas} staking fee cost, 10 minutes per week).`;
-  } else if (catLower.includes('bridge')) {
-    const bridgeFee = Math.max(2, Math.round(stake * 0.0015) + gas);
-    step2 =
-      `Bridge $${stake} USDC from ${primary} to ${secondary ?? 'a supported L2'} via ${ctx.name}, keeping the destination address active ($${bridgeFee} bridge & relayer fee, 12 minutes).`;
-    step3 =
-      `Execute a return transfer of $${Math.round(stake * 0.5)} through ${ctx.name} every two weeks so outbound and inbound routes are recorded ($${bridgeFee} round-trip fee cost, 12 minutes bi-weekly).`;
-  } else if (catLower.includes('restak') || catLower.includes('staking') || catLower.includes('btc')) {
-    step2 =
-      `Stake or delegate $${stake} of base asset through ${ctx.name} on ${primary} to receive its liquid receipt token ($${gas} staking gas cost, 12 minutes).`;
-    step3 =
-      `Keep the ${ctx.name} receipt token deployed in a whitelisted DeFi pool on ${primary} rather than idle in your wallet ($${gas} pool deposit fee, 10 minutes per week).`;
-  } else if (catLower.includes('yield') || catLower.includes('farm') || catLower.includes('index')) {
-    step2 =
-      `Deposit $${stake} into ${ctx.name}'s active yield vault or PT/YT tranche on ${primary} (${tvlStr} TVL) before epoch cutoff ($${gas} deposit fee cost, 14 minutes).`;
-    step3 =
-      `Roll matured tranches or harvest pending yield on ${ctx.name} at each bi-weekly epoch boundary ($${gas} rollover gas fee, 10 minutes every 2 weeks).`;
-  } else if (catLower.includes('prediction')) {
-    step2 =
-      `Fund $${stake} USDC into ${ctx.name} on ${primary} and place split maker orders across two high-liquidity markets ($${gas + 1} order & gas cost, 15 minutes).`;
-    step3 =
-      `Rotate $${Math.round(stake * 0.5)} across active weekly markets on ${ctx.name} to maintain open interest and resolved volume ($${gas + 1} weekly spread & gas cost, 15 minutes per week).`;
-  } else {
-    step2 =
-      `Deposit $${stake} into ${ctx.name}'s primary ${cat} contract on ${primary} (${tvlStr} TVL) and hold the position receipt ($${gas} deposit gas cost, 12 minutes).`;
-    step3 =
-      `Perform one qualifying interaction on ${ctx.name} (${secondary ? `alternating ${primary} and ${secondary}` : `on ${primary}`}) every week ($${gas} weekly gas fee, 10 minutes per week).`;
+    case 'Lending':
+    case 'Uncollateralized Lending':
+    case 'Collateral Markets': {
+      steps = [
+        `Supply ${ticket} in blue-chip collateral (ETH, WBTC, or USDC) to ${name}'s ${chain} money market (${txGas}, ~10 minutes).`,
+        `Borrow 30%-45% LTV in a correlated stablecoin against your deposit, keeping borrow interest cost around 3%-7% APR over ${holdDays} days.`,
+        `Monitor health factor above 1.6 and repay or adjust debt every ${cadenceDays} days (${txGas}, ~5 minutes) to avoid 5%-10% liquidation fees.`,
+        `If ${name} spans ${multiChain}, route a secondary supply position on ${chains[1] ?? chain} (${bridgeNote}, ~$1-$4 bridge fee) after 7 days.`,
+      ];
+      break;
+    }
+
+    case 'CDP':
+    case 'Dual-Token Stablecoin':
+    case 'Stablecoin Wrapper': {
+      steps = [
+        `Lock ${ticket} of eligible collateral in a ${name} vault on ${chain} (${txGas}, ~15 minutes) to open a mint position.`,
+        `Mint the protocol's stablecoin at a conservative 180%-220% collateral ratio (budget 0.5%-2.0% annual stability fee over ${holdDays} days).`,
+        `Stake or deploy the minted stablecoin into ${name}'s stability pool or paired liquidity gauge on ${chain} (${txGas}, ~10 minutes).`,
+        `Track collateral ratio weekly and top up or partially repay debt every ${cadenceDays} days (~5 minutes, ${txGas}) before unwinding.`,
+      ];
+      break;
+    }
+
+    case 'RWA':
+    case 'CeDeFi':
+    case 'Crypto Card Issuer':
+    case 'Payments': {
+      steps = [
+        `Complete onboarding and mint or subscribe to ${name}'s yield-bearing instrument with ${ticket} on ${chain} (0%-0.25% mint fee + ${txGas}, ~20 minutes).`,
+        `Hold the issued RWA or treasury receipt token in self-custody for ${holdDays} days ($0 custody fee beyond initial ${txGas}) to capture snapshots.`,
+        `Check redemption windows and settlement spreads (typically 0.10%-0.50% redemption fee, T+1 to 3 days settlement) across ${multiChain}.`,
+        `Rotate matured yield receipts or execute a test redemption after ${holdDays} days (${txGas}, ~15 minutes) to record a full lifecycle trace.`,
+      ];
+      break;
+    }
+
+    case 'Basis Trading':
+    case 'Derivatives':
+    case 'Interest Rate Derivatives':
+    case 'Prediction Market': {
+      steps = [
+        `Fund a ${name} margin or vault account with ${ticket} USDC on ${chain} (${txGas}, ~10 minutes) ${momentumNote}.`,
+        `Open delta-neutral or hedged perpetual/rate positions (~0.02%-0.06% taker/maker fees + funding cost) across 2-3 sessions over 7 days.`,
+        `Maintain positive net open interest or delta-neutral vault LP shares for ${holdDays} days (watch ~0.01% daily funding fee) for volume multipliers.`,
+        `Settle PnL, review funding fees, and rotate positions every ${cadenceDays} days (~10 minutes, ${txGas}) while keeping margin utilization under 40%.`,
+      ];
+      break;
+    }
+
+    case 'Yield':
+    case 'Yield Aggregator':
+    case 'Farm':
+    case 'Leveraged Farming':
+    case 'Liquidity Manager': {
+      steps = [
+        `Allocate ${ticket} into ${name}'s top auto-compounding strategy on ${chain} (budget 0.1%-0.5% entry/zap cost + ${txGas}, ~10 minutes).`,
+        `Verify strategy fee structure (typically 5%-10% performance fee on harvested rewards) and keep capital staked for ${holdDays} days.`,
+        `Trigger a manual harvest or compound check every ${cadenceDays} days (${txGas}, ~5 minutes) if auto-compounding is user-incentivized.`,
+        `Compare APY decay across ${multiChain} pools after ${holdDays} days (~10 minutes) and migrate only if net yield exceeds switching fees ($1-$8).`,
+      ];
+      break;
+    }
+
+    case 'Bridge':
+    case 'Canonical Bridge': {
+      steps = [
+        `Bridge ${ticket} in 2-3 separate transfers via ${name} across ${multiChain} (budget $1-$6 bridge + destination gas fees, ~15 minutes per transfer).`,
+        `Space cross-chain transfers across ${cadenceDays}-day intervals over 3 weeks so activity spans multiple distinct weeks (~$2-$8 total gas cost).`,
+        `Hold a portion of bridged assets on the destination chain for at least ${holdDays} days before bridging back (${txGas}, ~10 minutes).`,
+        `Verify relayer finality and claim any pending bridge rebates or explorer quests once weekly (~5 minutes, <$0.50 gas).`,
+      ];
+      break;
+    }
+
+    case 'Liquid Staking':
+    case 'Liquid Restaking':
+    case 'Restaking':
+    case 'Staking Pool':
+    case 'Anchor BTC':
+    case 'Decentralized BTC': {
+      steps = [
+        `Stake or wrap ${ticket} of native ETH/BTC/SOL through ${name} on ${chain} (${txGas}, ~10 minutes) to mint the liquid receipt token.`,
+        `Deploy the liquid receipt token into a whitelisted DeFi pool or collateral market on ${multiChain} (${txGas}, ~15 minutes) for stacked points.`,
+        `Hold the restaked or wrapped position continuously for ${holdDays} days (account for 2%-10% protocol commission on staking yield).`,
+        `Verify unbonding queue timing (typically 1-7 days exit delay, $0.50-$5.00 gas) before rotating out after ${holdDays} days.`,
+      ];
+      break;
+    }
+
+    case 'Chain':
+    case 'Indexes':
+    case 'Insurance':
+    case 'Governance Incentives': {
+      steps = [
+        `Bridge or deposit ${ticket} onto ${name} (${chain}, ${txGas} + ~$1-$5 bridge fee, ~15 minutes) to establish an active address footprint.`,
+        `Interact with 2-3 core contracts (mint, stake, vote, or underwrite coverage; $0.50-$4.00 fees) over the first 7 days.`,
+        `Maintain active staked or index-basket exposure for ${holdDays} days across ${multiChain} (0%-0.5% management/exit fee) for continuous epoch weights.`,
+        `Claim governance or protocol incentives and log an additional on-chain interaction every ${cadenceDays} days (~5 minutes, ${txGas}).`,
+      ];
+      break;
+    }
+
+    default: {
+      steps = [
+        `Explore ${name}'s primary vault or pool on ${chain} (${tierLabel} TVL at ${tvlStr}) with ${ticket} (${txGas}, ~15 minutes setup).`,
+        `Complete an initial deposit, swap, or mint transaction (~0.1%-0.3% protocol fee + ${txGas}, ~10 minutes) and record the receipt on ${multiChain}.`,
+        `Keep the position active for at least ${holdDays} days ($0 idle maintenance cost beyond entry ${txGas}) across multiple snapshot windows.`,
+        `Review accrued rewards or points every ${cadenceDays} days and execute a small rebalance (${txGas}, ~5 minutes) to stay active.`,
+      ];
+      break;
+    }
   }
 
-  const momentumNote =
-    ctx.change_7d !== null && ctx.change_7d > 15
-      ? `TVL rose +${ctx.change_7d.toFixed(1)}% in 7d, so enter before caps tighten`
-      : `maintain unbroken snapshot eligibility across multiple epochs`;
+  // Add a 5th maturity/watch step tailored by age_days and watchlist status so plans are even richer
+  if (age_days > 0 && age_days < 180) {
+    steps.push(
+      `Because ${name} has only ${age_days} days on DefiLlama (${tvlStr} TVL), allocate smaller early-cycle size ($150-$400) and review docs weekly (~10 minutes, $0 cost) for token-generation announcements.`,
+    );
+  } else {
+    steps.push(
+      `Track ${name}'s ${multiChain} TVL trend (${tvlStr} total) every ${cadenceDays} days (~5 minutes, $0 fee) and unwind only if fees exceed $10 or TVL drops >25% in a week.`,
+    );
+  }
 
-  const step4 =
-    `Hold the $${stake} ${ctx.name} position continuously for ${holdDays} days (${momentumNote}); budget $${gas} exit gas fee with $0 early-exit penalty assumed unless vault terms lock for ${holdDays} days.`;
-
-  const step5 =
-    `Log transaction hashes and ${ctx.name} points snapshots in a ledger, audit approvals via a local allowance check, and unwind only after official token distribution announcements ($${gas} unwind gas cost, 10 minutes).`;
-
-  return [step1, step2, step3, step4, step5].map(clampStep);
+  return steps.map(clampStep);
 }
