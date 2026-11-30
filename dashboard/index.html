@@ -1,15 +1,132 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TokenRadar // Empirical Pre-Token Valuation &amp; Farm Terminal</title>
-  <link rel="stylesheet" href="app.css">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TokenRadar — Pre-Token Launch &amp; Farming Desk</title>
+  <link rel="stylesheet" href="app.css" />
 </head>
 <body>
-  <div id="app" class="shell">
-    <noscript>JavaScript is required to render the TokenRadar board from data.js.</noscript>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand-row">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">TR</div>
+          <div>
+            <h1>TokenRadar <span class="badge-desk">PRE-TOKEN DESK</span></h1>
+            <p class="model-line" id="model-line">Implied = TVL &times; ShrinkageMultiple(cat, k=6) &times; Momentum(7d) &times; Maturity(age)</p>
+          </div>
+        </div>
+        <div class="meta-pills" id="meta-pills">
+          <span class="pill" id="pill-asof">Snapshot: —</span>
+          <span class="pill pill-accent" id="pill-median">Market Median: —</span>
+        </div>
+      </div>
+
+      <section class="kpi-grid" id="kpi-grid" aria-label="Summary metrics">
+        <div class="kpi-card">
+          <div class="kpi-label">Pre-Token Universe</div>
+          <div class="kpi-val" id="kpi-rows">—</div>
+          <div class="kpi-sub" id="kpi-rows-sub">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Watchlist Coverage</div>
+          <div class="kpi-val" id="kpi-watchlist">—</div>
+          <div class="kpi-sub" id="kpi-watchlist-sub">Floor $50M+ no-token</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Board Implied Total</div>
+          <div class="kpi-val" id="kpi-total">—</div>
+          <div class="kpi-sub" id="kpi-total-sub">—</div>
+        </div>
+        <div class="kpi-card kpi-card-click" id="kpi-top-card" role="button" tabindex="0">
+          <div class="kpi-label">#1 Implied Launch</div>
+          <div class="kpi-val" id="kpi-top-name">—</div>
+          <div class="kpi-sub" id="kpi-top-val">—</div>
+        </div>
+      </section>
+
+      <section class="mult-strip" aria-label="Calibrated category multiples">
+        <span class="mult-title">Category Multiples (k=6):</span>
+        <div class="mult-chips" id="mult-chips"></div>
+      </section>
+    </header>
+
+    <section class="controls" aria-label="Filter and sort controls">
+      <div class="search-wrap">
+        <input type="search" id="search-input" placeholder="Search protocol, slug, category, or chain..." aria-label="Search protocols" />
+      </div>
+      <select id="cat-select" aria-label="Filter by category">
+        <option value="">All Categories</option>
+      </select>
+      <div class="seg-group" id="scope-tabs" role="tablist" aria-label="Protocol tier filter">
+        <button type="button" class="seg-btn active" data-scope="all">All</button>
+        <button type="button" class="seg-btn" data-scope="watchlist">Watchlist</button>
+        <button type="button" class="seg-btn" data-scope="below">Early &lt;$50M</button>
+      </div>
+      <div class="filter-status">
+        <span id="filter-summary">Showing —</span>
+        <button type="button" class="btn-clear hidden" id="btn-clear">Reset</button>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <div class="table-panel">
+        <div class="table-scroll">
+          <table class="board-table">
+            <thead>
+              <tr>
+                <th class="num sortable" data-sort="rank">Rank</th>
+                <th class="sortable" data-sort="name">Protocol</th>
+                <th class="sortable" data-sort="category">Category</th>
+                <th>Chains</th>
+                <th class="num sortable" data-sort="tvl_usd">TVL</th>
+                <th class="num sortable" data-sort="change_7d">7d</th>
+                <th class="num sortable" data-sort="age_days">Age</th>
+                <th class="num sortable" data-sort="multiple">Mult</th>
+                <th class="num sortable active-sort" data-sort="implied_value_usd">Implied Value</th>
+              </tr>
+            </thead>
+            <tbody id="board-tbody"></tbody>
+          </table>
+        </div>
+        <div class="empty-state hidden" id="empty-state">
+          No protocols match the current filters. <button type="button" id="empty-reset">Clear filters</button>
+        </div>
+      </div>
+
+      <aside class="detail-drawer hidden" id="detail-drawer" aria-label="Protocol detail and farm plan">
+        <div class="drawer-head">
+          <div>
+            <div class="drawer-badges" id="drawer-badges"></div>
+            <h2 id="drawer-name">—</h2>
+            <div class="drawer-slug" id="drawer-slug">—</div>
+          </div>
+          <button type="button" class="btn-close" id="btn-close" aria-label="Close detail view">&times;</button>
+        </div>
+
+        <div class="drawer-section">
+          <h3>Valuation Breakdown &amp; Live Check</h3>
+          <div class="formula-grid" id="formula-grid"></div>
+          <div class="recompute-bar" id="recompute-bar"></div>
+        </div>
+
+        <div class="drawer-section">
+          <h3>Execution Farm Plan</h3>
+          <ol class="farm-list" id="farm-list"></ol>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <p>
+        Data source: <span id="footer-source">sealed DefiLlama snapshot as of 2026-11-14</span>.
+        Protocols listed record no token in DefiLlama's snapshot (never proof that none exists).
+        Implied values are TokenRadar's own deterministic model claims, not predictions or investment advice.
+      </p>
+    </footer>
   </div>
+
   <script src="../data.js"></script>
   <script src="app.js"></script>
 </body>
