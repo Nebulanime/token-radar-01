@@ -1,97 +1,107 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { buildRadar, parseSnapshot, renderDataJs, validateBoard } from './lib/model.ts';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { buildRadarModel, parseSnapshot, selfCheckBoard } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
-const ROOT_DIR = fileURLToPath(new URL('.', import.meta.url));
-const DOSSIER_TEXT_CAP = 65_536;
-const DOSSIER_SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
-const DOSSIER_DASHBOARD_CAPS = { max_files: 400, max_bytes: 4_194_304 };
-const SAFE_ASSET_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
-
-function readCliFlag(flag: string, fallback: string): string {
-  const idx = process.argv.indexOf(`--${flag}`);
-  if (idx >= 0 && idx + 1 < process.argv.length) {
-    return process.argv[idx + 1]!;
+function parseArgs(argv: string[]): { inputPath: string } {
+  let inputPath = '/input/snapshot.json';
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--input' && i + 1 < argv.length) {
+      inputPath = argv[++i];
+    } else if (arg.startsWith('--input=')) {
+      inputPath = arg.slice('--input='.length);
+    }
   }
-  const prefix = `--${flag}=`;
-  const eqArg = process.argv.find((entry) => entry.startsWith(prefix));
-  return eqArg !== undefined ? eqArg.slice(prefix.length) : fallback;
+  return { inputPath };
 }
 
-function resolveSnapshotPath(inputSpec: string): string {
-  return inputSpec.endsWith('.json') ? inputSpec : join(inputSpec, 'snapshot.json');
+function resolveSnapshotFile(inputPath: string): string {
+  const abs = resolve(inputPath);
+  if (existsSync(abs) && statSync(abs).isDirectory()) {
+    return join(abs, 'snapshot.json');
+  }
+  return abs;
 }
 
-function mirrorDirectory(sourceDir: string, targetDir: string): string[] {
-  if (!existsSync(sourceDir)) return [];
-  mkdirSync(targetDir, { recursive: true });
-  const names = readdirSync(sourceDir).sort();
-  const copied: string[] = [];
-  for (const name of names) {
-    if (name.startsWith('.')) continue;
-    const srcPath = join(sourceDir, name);
-    if (!statSync(srcPath).isFile()) continue;
-    copyFileSync(srcPath, join(targetDir, name));
-    copied.push(name);
+function copyTreeDeterministic(srcDir: string, dstDir: string): void {
+  mkdirSync(dstDir, { recursive: true });
+  const entries = readdirSync(srcDir, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    const srcPath = join(srcDir, entry.name);
+    const dstPath = join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyTreeDeterministic(srcPath, dstPath);
+    } else if (entry.isFile()) {
+      cpSync(srcPath, dstPath, { dereference: false, preserveTimestamps: false });
+    }
   }
-  return copied;
 }
 
-function run(): void {
-  const inputPath = resolveSnapshotPath(readCliFlag('input', '/input/snapshot.json'));
-  if (!existsSync(inputPath)) {
-    process.stderr.write(`Error: snapshot file not found at ${inputPath}\n`);
-    process.exit(2);
-  }
+function main(): void {
+  const repoDir = import.meta.dirname ?? process.cwd();
+  const { inputPath } = parseArgs(process.argv.slice(2));
+  const snapshotFile = resolveSnapshotFile(inputPath);
+  const outputDir = resolve(process.env.MAKEFUN_OUTPUT_DIR || '/output');
 
-  const outputDir = readCliFlag('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
-  const snapshot = parseSnapshot(readFileSync(inputPath, 'utf8'));
-  const { board, radar } = buildRadar(snapshot);
-  const errorMsg = validateBoard(board, snapshot);
-  if (errorMsg !== null) {
-    process.stderr.write(`Error: board validation failed: ${errorMsg}\n`);
-    process.exit(1);
-  }
+  const rawSnapshot = readFileSync(snapshotFile, 'utf8');
+  const snapshot = parseSnapshot(rawSnapshot);
+  const result = buildRadarModel(snapshot);
+  selfCheckBoard(snapshot, result);
 
   mkdirSync(outputDir, { recursive: true });
 
   const boardPath = join(outputDir, 'board.json');
-  const dataPath = join(outputDir, 'data.js');
-  writeFileSync(boardPath, `${JSON.stringify({ rows: board })}\n`, 'utf8');
-  writeFileSync(dataPath, renderDataJs(radar), 'utf8');
+  writeFileSync(boardPath, JSON.stringify(result.board, null, 2) + '\n', 'utf8');
 
-  const dashFiles = mirrorDirectory(join(ROOT_DIR, 'dashboard'), join(outputDir, 'dashboard'));
-  if (!dashFiles.includes('index.html')) {
-    process.stderr.write('Error: dashboard/index.html is missing\n');
-    process.exit(1);
-  }
+  const radarPayload = {
+    as_of: result.as_of,
+    source: result.source,
+    floor_usd: result.floor_usd,
+    counts: result.counts,
+    model: result.model,
+    watchlist: result.watchlist,
+    rows: result.rows,
+  };
+  const dataJsPath = join(outputDir, 'data.js');
+  writeFileSync(dataJsPath, `window.RADAR = ${JSON.stringify(radarPayload)};\n`, 'utf8');
 
-  const shotFiles = mirrorDirectory(join(ROOT_DIR, 'screenshots'), join(outputDir, 'screenshots'));
-  if (shotFiles.length < 3 || shotFiles.length > 4) {
-    process.stderr.write(`Error: screenshots/ must contain 3 to 4 images, found ${shotFiles.length}\n`);
-    process.exit(1);
+  const srcDashboard = join(repoDir, 'dashboard');
+  if (!existsSync(srcDashboard)) {
+    throw new Error(`Missing dashboard/ directory at ${srcDashboard}`);
   }
-  for (const fileName of shotFiles) {
-    if (!SAFE_ASSET_NAME.test(fileName)) {
-      process.stderr.write(`Error: invalid screenshot filename: ${fileName}\n`);
-      process.exit(1);
-    }
-  }
+  const dstDashboard = join(outputDir, 'dashboard');
+  rmSync(dstDashboard, { recursive: true, force: true });
+  copyTreeDeterministic(srcDashboard, dstDashboard);
 
-  const dossierPath = join(outputDir, 'dossier.json');
-  const dossierJson = buildDossier(outputDir, {
-    text_max_bytes: DOSSIER_TEXT_CAP,
-    screenshots: DOSSIER_SCREENSHOT_CAPS,
-    dashboard: DOSSIER_DASHBOARD_CAPS,
+  const srcScreenshots = join(repoDir, 'screenshots');
+  if (!existsSync(srcScreenshots)) {
+    throw new Error(`Missing screenshots/ directory at ${srcScreenshots}`);
+  }
+  const dstScreenshots = join(outputDir, 'screenshots');
+  rmSync(dstScreenshots, { recursive: true, force: true });
+  copyTreeDeterministic(srcScreenshots, dstScreenshots);
+
+  const dossierBytes = buildDossier(outputDir, {
+    text_max_bytes: 65536,
+    screenshots: { max: 4, max_bytes: 524288 },
+    dashboard: { max_files: 400, max_bytes: 4194304 },
   });
-  writeFileSync(dossierPath, dossierJson);
+  const dossierPath = join(outputDir, 'dossier.json');
+  writeFileSync(dossierPath, dossierBytes);
 
-  process.stdout.write(
-    `token-radar: ${snapshot.protocols.length} protocols | ${snapshot.watchlist.length} watchlist | ${board.length} board rows (${radar.below_floor_count} below floor) | ${radar.live_token_total} live excluded | market median ${radar.market_median.toFixed(4)}\n` +
-      `token-radar: outputs written to ${boardPath}, ${dataPath}, ${join(outputDir, 'dashboard')} (${dashFiles.length} files), ${join(outputDir, 'screenshots')} (${shotFiles.length} images), ${dossierPath}\n`,
+  const top = result.rows[0];
+  console.log(
+    [
+      `TokenRadar built as_of=${result.as_of}`,
+      `protocols=${result.counts.total_protocols} calibration=${result.counts.token_calibration_protocols} watchlist=${result.counts.watchlist_total} board_rows=${result.counts.board_rows}`,
+      `market_median=${result.model.market_median.toFixed(6)} rank1=${top.slug} ($${top.implied_value_usd.toLocaleString('en-US')})`,
+      `outputs: ${boardPath}, ${dataJsPath}, ${dossierPath}`,
+    ].join(' | '),
   );
 }
 
-run();
+main();
